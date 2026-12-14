@@ -56,10 +56,12 @@ jobs:
         with:
           targets: aarch64-linux-android
 
+      - name: Setup Android SDK tools
+        uses: android-actions/setup-android@v3
+
       - name: Install Android SDK components
         run: |
           set -euo pipefail
-          yes | sdkmanager --licenses > /dev/null 2>&1 || true
           sdkmanager --install \
             "platform-tools" \
             "platforms;android-36" \
