@@ -1,0 +1,168 @@
+name: Build Punklorde APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: "目标提交（3-30 含签到修复，或 3-29 重构版）"
+        type: choice
+        required: true
+        default: ae5d502f329df71099a5826bff3cd6166b4bf192
+        options:
+          - ae5d502f329df71099a5826bff3cd6166b4bf192
+          - 75ad3dee9a7cc66811b52a5d84203f7db1525b95
+      placeholder_key:
+        description: "百度 Key 未就绪时勾选：用占位 Key 先验证构建流程"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build release APK (arm64)
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+
+    steps:
+      - name: Checkout target commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.commit }}
+          fetch-depth: 1
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Setup Flutter 3.41.2
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.41.2"
+          channel: stable
+          cache: true
+
+      - name: Setup Go 1.25
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.25.x"
+          cache: false
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Install Android SDK components
+        run: |
+          set -euo pipefail
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+          sdkmanager --install \
+            "platform-tools" \
+            "platforms;android-36" \
+            "build-tools;36.0.0" \
+            "ndk;28.2.13676358" \
+            "cmake;3.22.1" > /dev/null
+          echo "NDK 已安装："
+          ls "$ANDROID_HOME/ndk"
+
+      - name: Write config files
+        env:
+          MMKV_KEY: ${{ secrets.MMKV_KEY }}
+          BAIDU_ANDROID: ${{ secrets.BAIDU_MAP_APIKEY_ANDROID }}
+          BAIDU_IOS: ${{ secrets.BAIDU_MAP_APIKEY_IOS }}
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_BASE64 }}
+          KS_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "${BAIDU_ANDROID:-}" ]; then
+            if [ "${{ inputs.placeholder_key }}" = "true" ]; then
+              BAIDU_ANDROID="PUNKLORDE_PLACEHOLDER"
+              echo "::warning::正在使用占位百度 Key，地图与定位功能不可用"
+            else
+              echo "::error::缺少 Secret: BAIDU_MAP_APIKEY_ANDROID（百度地图开放平台申请）"
+              exit 1
+            fi
+          fi
+          if [ -z "${KEYSTORE_B64:-}" ]; then
+            echo "::error::缺少 Secret: KEYSTORE_BASE64"
+            exit 1
+          fi
+
+          # .env（envied 代码生成用）
+          cat > .env <<EOF
+          MMKV_KEY=${MMKV_KEY:-PunklordeMmkv2026Key}
+          BAIDU_MAP_APIKEY_ANDROID=${BAIDU_ANDROID}
+          BAIDU_MAP_APIKEY_IOS=${BAIDU_IOS:-${BAIDU_ANDROID}}
+          EOF
+
+          # 签名密钥库 + key.properties
+          echo "$KEYSTORE_B64" | base64 -d > android/app/release.jks
+          cat > android/key.properties <<EOF
+          storePassword=${KS_PASSWORD}
+          keyPassword=${KEY_PASSWORD}
+          keyAlias=${KEY_ALIAS}
+          storeFile=release.jks
+          EOF
+
+          # 原工程 release 用的是 debug 签名，改为自有密钥库，保证 SHA1 固定
+          sed -i 's/signingConfig = signingConfigs.getByName("debug")/signingConfig = signingConfigs.getByName("release")/' android/app/build.gradle.kts
+          grep -n 'signingConfig = signingConfigs' android/app/build.gradle.kts
+
+          # build.gradle.kts 引用了 stability_config.conf，但仓库里没有该文件
+          touch android/stability_config.conf
+
+          echo "签名证书指纹："
+          keytool -list -v -keystore android/app/release.jks -storepass "$KS_PASSWORD" -alias "$KEY_ALIAS" | grep -E "SHA1:|SHA256:"
+
+      - name: Flutter pub get and codegen
+        run: |
+          set -euo pipefail
+          flutter --version
+          flutter pub get
+          dart run build_runner build --delete-conflicting-outputs
+
+      - name: Build release APK
+        env:
+          BAIDU_ANDROID: ${{ secrets.BAIDU_MAP_APIKEY_ANDROID }}
+          GOOS: android
+          GOARCH: arm64
+          CGO_ENABLED: "1"
+        run: |
+          set -euo pipefail
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
+          BAIDU_KEY_VALUE="${BAIDU_ANDROID:-PUNKLORDE_PLACEHOLDER}"
+          export CC="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android26-clang"
+          export CXX="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android26-clang++"
+          export AR="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar"
+
+          cat > android/local.properties <<EOF
+          sdk.dir=${ANDROID_HOME}
+          flutter.sdk=${FLUTTER_ROOT}
+          flutter.buildMode=release
+          flutter.versionName=1.0.0
+          flutter.versionCode=1
+          baidu_map_key=${BAIDU_KEY_VALUE}
+          EOF
+
+          flutter build apk --release --target-platform android-arm64
+
+      - name: Verify and upload
+        run: |
+          set -euo pipefail
+          ls -lh build/app/outputs/flutter-apk/
+          sha256sum build/app/outputs/flutter-apk/app-release.apk
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs build/app/outputs/flutter-apk/app-release.apk || true
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: punklorde-apk-${{ inputs.commit }}
+          path: build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
