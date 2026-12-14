@@ -140,6 +140,11 @@ jobs:
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
           BAIDU_KEY_VALUE="${BAIDU_ANDROID:-PUNKLORDE_PLACEHOLDER}"
 
+          # build.rs 用 cfg!(target_os = "linux") 判断构建机，Linux 上交叉编译 Android 时会
+          # 错误链接 -lpthread/-ldl（NDK r23+ 已移除 libpthread），此处移除该宿主分支
+          sed -i '/cargo:rustc-link-lib=dl"/d; /cargo:rustc-link-lib=pthread"/d' rust/build.rs
+          grep -n 'rustc-link-lib' rust/build.rs || true
+
           cat > android/local.properties <<EOF
           sdk.dir=${ANDROID_HOME}
           flutter.sdk=${FLUTTER_ROOT}
