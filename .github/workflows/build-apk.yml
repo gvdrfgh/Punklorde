@@ -125,6 +125,83 @@ jobs:
           echo "签名证书指纹："
           keytool -list -v -keystore android/app/release.jks -storepass "$KS_PASSWORD" -alias "$KEY_ALIAS" | grep -E "SHA1:|SHA256:"
 
+      - name: Patch source (routes + login)
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import pathlib, sys
+
+          def patch(path, old, new, label):
+              p = pathlib.Path(path)
+              s = p.read_text(encoding='utf-8')
+              if new in s:
+                  print(f'[skip] {label}：已应用')
+                  return
+              if old not in s:
+                  print(f'[FAIL] {label}：未匹配到目标代码，源码可能已变更')
+                  sys.exit(1)
+              p.write_text(s.replace(old, new, 1), encoding='utf-8')
+              print(f'[ok] {label}')
+
+          # 1) 资源仓库锁定到停服前的提交。
+          #    作者于 2026-12-04 提交 "停止轨迹服务"，@main 的路线索引已被替换为
+          #    "停止服务" 占位条目，导致选路线时无真实路线可选。
+          patch(
+              'lib/main.dart',
+              'PunklordeAssets@main/',
+              'PunklordeAssets@576d5e1bb6d63109e0442e4be597dce270f2250e/',
+              '资源仓库锁定旧提交',
+          )
+
+          # 2) 智慧体育客户端补齐超时。
+          #    这是全项目唯一未设超时的 Dio，Dio 默认永不超时，请求挂起即永久等待。
+          old_dio = '  final Dio _dio = Dio();'
+          new_dio = '\n'.join([
+              '  final Dio _dio = Dio(',
+              '    BaseOptions(',
+              '      connectTimeout: const Duration(seconds: 15),',
+              '      receiveTimeout: const Duration(seconds: 15),',
+              '    ),',
+              '  );',
+          ])
+          patch('lib/module/platform/cqupt/sport.dart', old_dio, new_dio, '智慧体育加 15 秒超时')
+
+          # 3) 登录失败必须关闭加载遮罩。
+          #    原实现用 .then() 收尾，_login 抛异常时 hide() 永不执行，表现为无限转圈。
+          #    改为 try/catch/finally，失败返回 null（由上层弹出"登录失败"）。
+          old_login = '\n'.join([
+              "    if (result != null && result['openid'] != null) {",
+              '      if (context.mounted) context.loaderOverlay.show();',
+              "      return await _login(result['openid']!).then((v) {",
+              '        if (context.mounted) context.loaderOverlay.hide();',
+              '        return v?.copyWith(guest: isGuest);',
+              '      });',
+              '    }',
+          ])
+          new_login = '\n'.join([
+              "    final openid = result?['openid']?.trim();",
+              '    if (openid != null && openid.isNotEmpty) {',
+              '      if (context.mounted) context.loaderOverlay.show();',
+              '      try {',
+              '        final v = await _login(openid);',
+              '        return v?.copyWith(guest: isGuest);',
+              '      } catch (e) {',
+              "        debugPrint('cqupt_sport login error: $e');",
+              '        return null;',
+              '      } finally {',
+              '        if (context.mounted) context.loaderOverlay.hide();',
+              '      }',
+              '    }',
+          ])
+          patch('lib/module/platform/cqupt/sport.dart', old_login, new_login, '登录异常兜底')
+
+          print('--- 补丁后校验 ---')
+          for f in ('lib/main.dart', 'lib/module/platform/cqupt/sport.dart'):
+              for i, line in enumerate(pathlib.Path(f).read_text(encoding='utf-8').splitlines(), 1):
+                  if any(k in line for k in ('PunklordeAssets@', 'connectTimeout', 'loaderOverlay', 'openid =')):
+                      print(f'{f}:{i}: {line.strip()}')
+          PY
+
       - name: Flutter pub get and codegen
         run: |
           set -euo pipefail
