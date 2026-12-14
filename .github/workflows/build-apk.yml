@@ -169,31 +169,55 @@ jobs:
           # 3) 登录失败必须关闭加载遮罩。
           #    原实现用 .then() 收尾，_login 抛异常时 hide() 永不执行，表现为无限转圈。
           #    改为 try/catch/finally，失败返回 null（由上层弹出"登录失败"）。
-          old_login = '\n'.join([
-              "    if (result != null && result['openid'] != null) {",
-              '      if (context.mounted) context.loaderOverlay.show();',
-              "      return await _login(result['openid']!).then((v) {",
-              '        if (context.mounted) context.loaderOverlay.hide();',
-              '        return v?.copyWith(guest: isGuest);',
-              '      });',
-              '    }',
-          ])
-          new_login = '\n'.join([
-              "    final openid = result?['openid']?.trim();",
-              '    if (openid != null && openid.isNotEmpty) {',
-              '      if (context.mounted) context.loaderOverlay.show();',
-              '      try {',
-              '        final v = await _login(openid);',
-              '        return v?.copyWith(guest: isGuest);',
-              '      } catch (e) {',
-              "        debugPrint('cqupt_sport login error: $e');",
-              '        return null;',
-              '      } finally {',
-              '        if (context.mounted) context.loaderOverlay.hide();',
-              '      }',
-              '    }',
-          ])
-          patch('lib/module/platform/cqupt/sport.dart', old_login, new_login, '登录异常兜底')
+          #    注意 ae5d502 的 login() 无 isGuest 参数，后续版本才有，两种写法都要覆盖。
+          def patch_variants(path, pairs, label):
+              p = pathlib.Path(path)
+              s = p.read_text(encoding='utf-8')
+              for _, new in pairs:
+                  if new in s:
+                      print(f'[skip] {label}：已应用')
+                      return
+              for old, new in pairs:
+                  if old in s:
+                      p.write_text(s.replace(old, new, 1), encoding='utf-8')
+                      print(f'[ok] {label}（匹配到变体：{new.splitlines()[0].strip()}）')
+                      return
+              print(f'[FAIL] {label}：未匹配到目标代码，源码可能已变更')
+              sys.exit(1)
+
+          def login_old(tail):
+              return '\n'.join([
+                  "    if (result != null && result['openid'] != null) {",
+                  '      if (context.mounted) context.loaderOverlay.show();',
+                  "      return await _login(result['openid']!).then((v) {",
+                  '        if (context.mounted) context.loaderOverlay.hide();',
+                  f'        return {tail};',
+                  '      });',
+                  '    }',
+              ])
+
+          def login_new(tail):
+              return '\n'.join([
+                  "    final openid = result?['openid']?.trim();",
+                  '    if (openid != null && openid.isNotEmpty) {',
+                  '      if (context.mounted) context.loaderOverlay.show();',
+                  '      try {',
+                  '        final v = await _login(openid);',
+                  f'        return {tail};',
+                  '      } catch (e) {',
+                  "        debugPrint('cqupt_sport login error: $e');",
+                  '        return null;',
+                  '      } finally {',
+                  '        if (context.mounted) context.loaderOverlay.hide();',
+                  '      }',
+                  '    }',
+              ])
+
+          patch_variants(
+              'lib/module/platform/cqupt/sport.dart',
+              [(login_old(t), login_new(t)) for t in ('v?.copyWith(guest: isGuest)', 'v')],
+              '登录异常兜底',
+          )
 
           print('--- 补丁后校验 ---')
           for f in ('lib/main.dart', 'lib/module/platform/cqupt/sport.dart'):
