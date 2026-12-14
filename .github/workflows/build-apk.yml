@@ -135,16 +135,10 @@ jobs:
       - name: Build release APK
         env:
           BAIDU_ANDROID: ${{ secrets.BAIDU_MAP_APIKEY_ANDROID }}
-          GOOS: android
-          GOARCH: arm64
-          CGO_ENABLED: "1"
         run: |
           set -euo pipefail
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
           BAIDU_KEY_VALUE="${BAIDU_ANDROID:-PUNKLORDE_PLACEHOLDER}"
-          export CC="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android26-clang"
-          export CXX="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android26-clang++"
-          export AR="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar"
 
           cat > android/local.properties <<EOF
           sdk.dir=${ANDROID_HOME}
